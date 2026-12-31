@@ -1,0 +1,435 @@
+import time, secrets
+ACTIVATION_KEYS = {}
+ADMIN_SECRET = "const/4 0x1,punamraj"
+
+def _get_req_tier():
+    data = request.get_json(silent=True) or {}
+    return (data.get("tier") or request.form.get("tier") or request.args.get("tier") or "Free").strip()
+
+def _is_video_req():
+    data = request.get_json(silent=True) or {}
+    prompt = str(data.get("prompt") or data.get("message") or request.form.get("prompt") or "").lower()
+    mtype = str(data.get("type") or request.form.get("type") or "").lower()
+    has_vid_file = any(f.filename.lower().endswith((".mp4", ".mov", ".mkv", ".webm")) for f in request.files.values())
+    return (mtype == "video") or any(w in prompt for w in ("video", ".mp4", "reel")) or has_vid_file
+
+from flask_cors import CORS
+import os, json, time, base64, io
+from collections import Counter
+from flask import Flask, request, jsonify, send_from_directory
+from PIL import Image, ImageEnhance, ImageOps
+
+app = Flask(__name__)
+CORS(app)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+MEDIA_DIR = os.path.join(BASE_DIR, "media")
+MEM_FILE = os.path.join(BASE_DIR, "memories.json")
+KEYS_FILE = os.path.join(BASE_DIR, "keys.json")
+os.makedirs(MEDIA_DIR, exist_ok=True)
+
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+
+def load_json(path, default):
+    if not os.path.exists(path):
+        return default
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+def save_json(path, data):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+# Default demo 24h keys (if keys.json missing)
+if not os.path.exists(KEYS_FILE):
+    now = time.time()
+    save_json(KEYS_FILE, {
+        "ZZ-PRO-24H": {"tier": "pro", "created_at": now, "expires_at": now + 86400},
+        "ZZ-MAX-24H": {"tier": "max", "created_at": now, "expires_at": now + 86400}
+    })
+
+@app.route("/health", methods=["GET"])
+def health():
+    mems = load_json(MEM_FILE, [])
+    keys = load_json(KEYS_FILE, {})
+    return jsonify({
+        "status": "ok",
+        "gemini_key_set": bool(GEMINI_API_KEY),
+        "memories_count": len(mems),
+        "keys_count": len(keys)
+    })
+
+@app.route("/verify-key", methods=["GET"])
+def verify_key():
+    _k = request.args.get("key", "").strip().upper()
+    if _k in ACTIVATION_KEYS:
+        _info = ACTIVATION_KEYS[_k]
+        if time.time() > _info["expires_at"]:
+            ACTIVATION_KEYS.pop(_k, None)
+            return jsonify({"valid": False, "error": "Key expired (24h limit)"})
+        return jsonify({"valid": True, "tier": _info["plan"]})
+    k = request.args.get("key", "").strip()
+    keys = load_json(KEYS_FILE, {})
+    info = keys.get(k)
+    if not info:
+        return jsonify({"valid": False, "reason": "Key not found"})
+    rem = info.get("expires_at", 0) - time.time()
+    if rem <= 0:
+        return jsonify({"valid": False, "reason": "Key expired (24h limit)"})
+    return jsonify({
+        "valid": True,
+        "tier": info.get("tier", "free"),
+        "remaining_hours": round(rem / 3600, 2)
+    })
+
+def call_gemini(prompt, memories):
+    if not GEMINI_API_KEY:
+        return None
+    import urllib.request, urllib.error
+
+    sys_txt = (
+        "You are ZzSYSTEM AI, a highly intelligent, sharp, and friendly Indian AI assistant. "
+        "You understand all languages (Hindi, English, Hinglish, Bengali, Odia, etc.) and always reply in the same language/style the user speaks. "
+        "Follow the conversation context closely, understand user intent, and give clear, actionable, concise replies suitable for voice output."
+    )
+    if memories:
+        sys_txt += "\nSaved user memories:\n" + "\n".join(f"- {m}" for m in memories[-20:])
+
+    # Fast, working models confirmed on this API key
+    tier = _get_req_tier()
+    if tier == "Max":
+        models = [
+            "gemini-2.5-pro",
+            "gemini-2.5-flash",
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
+        ]
+    elif tier == "Pro":
+        models = [
+            "gemini-2.5-flash",
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
+        ]
+    else:
+        models = [
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash-lite",
+        ]
+    body = json.dumps({
+        "contents": [{"parts": [{"text": f"{sys_txt}\n\nUser: {prompt}"}]}]
+    }).encode("utf-8")
+
+    last_err = ""
+    for model in models:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        except urllib.error.HTTPError as e:
+            last_err = f"{model}: HTTP {e.code}"
+            continue
+        except Exception as e:
+            last_err = f"{model}: {e}"
+            continue
+
+    print("GEMINI ALL MODELS FAILED:", last_err)
+    return None
+
+@app.route("/chat", methods=["POST"])
+def chat():
+    data = request.get_json(silent=True) or {}
+    msg = (data.get("message") or data.get("prompt") or "").strip()
+    low = msg.lower()
+    mems = load_json(MEM_FILE, [])
+
+    if low.startswith("remember:"):
+        item = msg.split(":", 1)[1].strip()
+        if item:
+            mems.append(item)
+            save_json(MEM_FILE, mems)
+            return jsonify({"reply": f"Saved to memory: {item}"})
+        return jsonify({"reply": "Kya save karna hai? Format: remember: <baat>"})
+
+    if low == "show memories":
+        if not mems:
+            return jsonify({"reply": "Abhi koi memory saved nahi hai."})
+        return jsonify({"reply": "Saved memories:\n" + "\n".join(f"{i+1}. {m}" for i, m in enumerate(mems))})
+
+    if low.startswith("forget:"):
+        q = msg.split(":", 1)[1].strip().lower()
+        new_mems = [m for m in mems if q not in m.lower()]
+        save_json(MEM_FILE, new_mems)
+        return jsonify({"reply": f"Deleted {len(mems) - len(new_mems)} matching memory item(s)."})
+
+    ai = call_gemini(msg, mems)
+    if ai:
+        return jsonify({"reply": ai})
+    return jsonify({"reply": f"ZzSYSTEM online hai! Aapne kaha: '{msg}'. (Full AI replies ke liye GEMINI_API_KEY set karo.)"})
+
+@app.route("/analyze-colour", methods=["POST"])
+def analyze_colour():
+    data = request.get_json(silent=True) or {}
+    hist = data.get("history", [])
+    if not hist:
+        return jsonify({"analysis": "No data yet."})
+    sizes = Counter(h.get("size", "") for h in hist)
+    cols = Counter(h.get("colour", "") for h in hist)
+    last_s = hist[-1].get("size", "")
+    streak = 0
+    for h in reversed(hist):
+        if h.get("size") == last_s:
+            streak += 1
+        else:
+            break
+    summary = (
+        f"Total: {len(hist)} | Big: {sizes['Big']} | Small: {sizes['Small']} | "
+        f"R:{cols['Red']} G:{cols['Green']} V:{cols['Violet']} | "
+        f"Current Streak: {streak}x {last_s}"
+    )
+    return jsonify({"analysis": summary})
+
+@app.route("/edit-media", methods=["POST"])
+def edit_media():
+    if _get_req_tier() == "Free" and _is_video_req():
+        return jsonify({"ok": False, "reply": "🔒 Video edit/generation is locked on the Free plan. Upgrade to Pro or Max!", "error": "Video locked on Free plan"}), 403
+    data = request.get_json(silent=True) or {}
+    b64 = (data.get("image_base64") or "").strip()
+    prompt = (data.get("prompt") or data.get("message") or "").lower()
+    if not b64:
+        return jsonify({"reply": "Pehle '+' se ek photo pick karo!"})
+    try:
+        raw = base64.b64decode(b64)
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+        if "golden" in prompt:
+            r, g, b = img.split()
+            r = r.point(lambda i: min(255, int(i * 1.15)))
+            g = g.point(lambda i: min(255, int(i * 1.04)))
+            b = b.point(lambda i: int(i * 0.82))
+            img = Image.merge("RGB", (r, g, b))
+            img = ImageEnhance.Contrast(img).enhance(1.1)
+        elif "vintage" in prompt:
+            img = ImageOps.colorize(ImageOps.grayscale(img), "#2b1d0e", "#f4e1c1")
+        elif "cinematic" in prompt:
+            img = ImageEnhance.Contrast(img).enhance(1.25)
+            img = ImageEnhance.Color(img).enhance(0.85)
+        elif "dream" in prompt:
+            img = ImageEnhance.Brightness(img).enhance(1.12)
+            img = ImageEnhance.Color(img).enhance(1.2)
+        else:
+            img = ImageEnhance.Sharpness(img).enhance(1.2)
+            img = ImageEnhance.Contrast(img).enhance(1.08)
+
+        fname = f"ZzEDIT_{int(time.time() * 1000)}.jpg"
+        out_path = os.path.join(MEDIA_DIR, fname)
+        img.save(out_path, "JPEG", quality=92)
+        return jsonify({"output_path": out_path, "reply": "Edit ready! Tap image to zoom or Download."})
+    except Exception as e:
+        return jsonify({"reply": f"Edit error: {e}"})
+
+@app.route("/generate-media", methods=["POST"])
+def generate_media():
+    if _get_req_tier() == "Free" and _is_video_req():
+        return jsonify({"ok": False, "reply": "🔒 Video edit/generation is locked on the Free plan. Upgrade to Pro or Max!", "error": "Video locked on Free plan"}), 403
+    return jsonify({"reply": "Image generation endpoint ready hai. Photo edit karne ke liye '+' se image select karo!"})
+
+@app.route("/media/<path:filename>", methods=["GET"])
+def serve_media(filename):
+    return send_from_directory(MEDIA_DIR, filename)
+
+
+@app.route("/yt-first", methods=["GET"])
+def yt_first():
+    import urllib.request, urllib.parse, re, json
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return jsonify({"video_id": ""})
+
+    # 1. Gemini se speech-to-text spelling fix (phela loves -> pehla lafz, riha -> reha)
+    fixed_q = q
+    if GEMINI_API_KEY:
+        try:
+            fix_prompt = (
+                "Fix any speech-to-text spelling mistakes in this Indian/Hindi/Hinglish/English YouTube song query. "
+                "Return ONLY the clean corrected song search query (no quotes, no explanation). "
+                f"Input: {q}"
+            )
+            url_fix = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key={GEMINI_API_KEY}"
+            body = json.dumps({"contents": [{"parts": [{"text": fix_prompt}]}]}).encode("utf-8")
+            req_fix = urllib.request.Request(url_fix, data=body, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req_fix, timeout=4) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                cand = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                if cand and len(cand) < 80:
+                    print(f"YT FIXED: '{q}' -> '{cand}'")
+                    fixed_q = cand
+        except Exception as e:
+            print("YT FIX ERR:", e)
+
+    # 2. YouTube search se top 5 non-ad video IDs + titles nikaalo
+    try:
+        url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(fixed_q)
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        html = urllib.request.urlopen(req, timeout=6).read().decode("utf-8", errors="ignore")
+
+        matches = re.findall(r'"videoRenderer":\{"videoId":"([a-zA-Z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"([^"]+)"', html)
+        if not matches:
+            m = re.search(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
+            if m:
+                return jsonify({"video_id": m.group(1), "url": f"https://www.youtube.com/watch?v={m.group(1)}", "query": fixed_q})
+            return jsonify({"video_id": ""})
+
+        top = matches[:5]
+        chosen_id = top[0][0]
+
+        # 3. Gemini se exact official song choose karwao (remix/wrong song skip)
+        if GEMINI_API_KEY and len(top) > 1:
+            try:
+                opts = "\n".join(f"{i+1}. {t} (id:{vid})" for i, (vid, t) in enumerate(top))
+                pick_prompt = (
+                    f"User wants the song: '{fixed_q}'.\n"
+                    f"Pick the BEST matching official song from this list:\n{opts}\n"
+                    "Reply with ONLY the number (1 to 5)."
+                )
+                url_pick = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key={GEMINI_API_KEY}"
+                body = json.dumps({"contents": [{"parts": [{"text": pick_prompt}]}]}).encode("utf-8")
+                req_pick = urllib.request.Request(url_pick, data=body, headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req_pick, timeout=4) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    num_txt = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    idx = int(re.search(r'[1-5]', num_txt).group(0)) - 1
+                    chosen_id = top[idx][0]
+            except Exception as e:
+                print("YT PICK ERR:", e)
+
+        return jsonify({"video_id": chosen_id, "url": f"https://www.youtube.com/watch?v={chosen_id}", "query": fixed_q})
+    except Exception as e:
+        print("YT_FIRST ERR:", e)
+    return jsonify({"video_id": ""})
+
+
+HIST_FILE = os.path.join(BASE_DIR, "history.json")
+
+def load_history():
+    try:
+        if os.path.exists(HIST_FILE):
+            with open(HIST_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return []
+
+def save_history(items):
+    try:
+        with open(HIST_FILE, "w", encoding="utf-8") as f:
+            json.dump(items[-100:], f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print("HIST SAVE ERR:", e)
+
+@app.route("/memories", methods=["GET", "POST", "DELETE"])
+def memories_api():
+    mems = load_memories()
+    if request.method == "GET":
+        return jsonify({"memories": mems})
+    data = request.get_json(silent=True) or {}
+    if request.method == "POST":
+        text = (data.get("text") or "").strip()
+        if text and text not in mems:
+            mems.append(text)
+            save_memories(mems)
+        return jsonify({"ok": True, "memories": mems})
+    if request.method == "DELETE":
+        idx = data.get("index", None)
+        if idx is not None and isinstance(idx, int) and 0 <= idx < len(mems):
+            mems.pop(idx)
+            save_memories(mems)
+        elif data.get("clear"):
+            mems = []
+            save_memories(mems)
+        return jsonify({"ok": True, "memories": mems})
+
+@app.route("/history", methods=["GET", "POST", "DELETE"])
+def history_api():
+    hist = load_history()
+    if request.method == "GET":
+        return jsonify({"history": hist})
+    data = request.get_json(silent=True) or {}
+    if request.method == "POST":
+        user_msg = (data.get("user") or "").strip()
+        ai_msg = (data.get("ai") or "").strip()
+        if user_msg or ai_msg:
+            import time
+            hist.append({"user": user_msg, "ai": ai_msg, "ts": int(time.time())})
+            save_history(hist)
+        return jsonify({"ok": True, "count": len(hist)})
+    if request.method == "DELETE":
+        save_history([])
+        return jsonify({"ok": True, "history": []})
+
+
+SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
+
+def load_settings():
+    try:
+        if os.path.exists(SETTINGS_FILE):
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return {
+        "nickname": "Raj",
+        "language": "Hinglish",
+        "personality": "Friendly, smart, concise AI assistant",
+        "save_history": True,
+        "web_search": True,
+        "higher_intel": False,
+        "appearance": "Dark Purple"
+    }
+
+def save_settings(d):
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print("SETTINGS SAVE ERR:", e)
+
+@app.route("/settings", methods=["GET", "POST"])
+def settings_route():
+    if request.method == "GET":
+        return jsonify(load_settings())
+    data = request.get_json(silent=True) or {}
+    cur = load_settings()
+    cur.update(data)
+    save_settings(cur)
+    return jsonify({"ok": True, "settings": cur})
+
+@app.route("/export-data", methods=["GET"])
+def export_data():
+    return jsonify({
+        "settings": load_settings(),
+        "memories": load_memories(),
+        "history": load_history() if "load_history" in globals() else []
+    })
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5000, debug=False)
+
+
+@app.route("/admin/generate-key", methods=["GET"])
+def admin_generate_key():
+    secret = request.args.get("secret", "")
+    plan = request.args.get("plan", "Pro")
+    if secret != ADMIN_SECRET:
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    if plan not in ("Pro", "Max"):
+        plan = "Pro"
+    key = f"ZZ-{plan.upper()}-{secrets.token_hex(3).upper()}"
+    expires_at = time.time() + (24 * 60 * 60)
+    ACTIVATION_KEYS[key] = {"plan": plan, "expires_at": expires_at}
+    return jsonify({"ok": True, "key": key, "plan": plan, "expires_in": "24 hours"})
