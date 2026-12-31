@@ -553,3 +553,13 @@ def admin_generate_key():
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5000, debug=False)
+
+@app.route("/app-update", methods=["GET"])
+def app_update():
+    return {
+        "latest_version_code": 2,
+        "latest_version_name": "1.0.1",
+        "force_update": True,
+        "apk_url": "https://github.com/zzsystem0007/ZzSYSTEM0007/releases/latest/download/ZzSYSTEM_updated.apk",
+        "notes": "Activation key dialog fix aur UI update"
+    }
