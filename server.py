@@ -550,16 +550,16 @@ def admin_generate_key():
     save_json(KEYS_FILE, keys)
     return jsonify({"ok": True, "key": key, "plan": plan, "expires_in": "24 hours"})
 
-
-if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5000, debug=False)
-
 @app.route("/app-update", methods=["GET"])
 def app_update():
-    return {
+    return jsonify({
+        "ok": True,
         "latest_version_code": 2,
         "latest_version_name": "1.0.1",
         "force_update": True,
         "apk_url": "https://github.com/zzsystem0007/ZzSYSTEM0007/releases/latest/download/ZzSYSTEM_updated.apk",
-        "notes": "Activation key dialog fix aur UI update"
-    }
+        "notes": "Activation key dialog fix aur UI update",
+    })
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5000, debug=False)
