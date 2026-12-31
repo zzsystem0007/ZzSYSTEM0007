@@ -417,6 +417,95 @@ def export_data():
         "history": load_history() if "load_history" in globals() else []
     })
 
+
+# === Razorpay Payment Integration ===
+import hmac, hashlib, time, requests
+
+RAZORPAY_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "")
+RAZORPAY_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "")
+RAZORPAY_WEBHOOK_SECRET = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "zz_wh_secret_2027")
+
+PLAN_PRICES = {
+    "Pro": 29900,  # Rs 299 in paise
+    "Max": 49900,  # Rs 499 in paise
+}
+
+USER_PLANS = {}
+
+@app.route("/create-order", methods=["POST"])
+def create_order():
+    data = request.get_json(silent=True) or {}
+    user_id = str(data.get("user_id", "")).strip()
+    plan = str(data.get("plan", "")).strip()
+
+    if not user_id or plan not in PLAN_PRICES:
+        return jsonify({"ok": False, "error": "Invalid user_id or plan"}), 400
+    if not RAZORPAY_KEY_ID or not RAZORPAY_KEY_SECRET:
+        return jsonify({"ok": False, "error": "Razorpay keys not configured on server"}), 500
+
+    amount = PLAN_PRICES[plan]
+    payload = {
+        "amount": amount,
+        "currency": "INR",
+        "receipt": f"zz_{user_id[:12]}_{int(time.time())}",
+        "notes": {"user_id": user_id, "plan": plan},
+    }
+    try:
+        r = requests.post(
+            "https://api.razorpay.com/v1/orders",
+            auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET),
+            json=payload,
+            timeout=15,
+        )
+        res = r.json()
+        if r.status_code in (200, 201) and "id" in res:
+            return jsonify({
+                "ok": True,
+                "order_id": res["id"],
+                "amount": res["amount"],
+                "currency": res.get("currency", "INR"),
+                "key_id": RAZORPAY_KEY_ID,
+            })
+        return jsonify({"ok": False, "error": res.get("error", {}).get("description", "Order failed")}), 400
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+@app.route("/razorpay-webhook", methods=["POST"])
+def razorpay_webhook():
+    raw_body = request.get_data()
+    sig = request.headers.get("X-Razorpay-Signature", "")
+    expected = hmac.new(
+        RAZORPAY_WEBHOOK_SECRET.encode("utf-8"),
+        raw_body,
+        hashlib.sha256,
+    ).hexdigest()
+
+    if not hmac.compare_digest(expected, sig):
+        return jsonify({"ok": False, "error": "Invalid signature"}), 400
+
+    event = request.get_json(silent=True) or {}
+    ev_type = event.get("event", "")
+    if ev_type in ("payment.captured", "order.paid"):
+        entity = (
+            event.get("payload", {}).get("payment", {}).get("entity", {})
+            or event.get("payload", {}).get("order", {}).get("entity", {})
+        )
+        notes = entity.get("notes", {}) or {}
+        user_id = notes.get("user_id")
+        plan = notes.get("plan")
+        if user_id and plan in PLAN_PRICES:
+            USER_PLANS[user_id] = {
+                "plan": plan,
+                "updated_at": int(time.time()),
+            }
+    return jsonify({"ok": True})
+
+@app.route("/my-plan", methods=["GET"])
+def my_plan():
+    user_id = str(request.args.get("user_id", "")).strip()
+    info = USER_PLANS.get(user_id, {"plan": "Free"})
+    return jsonify({"ok": True, "user_id": user_id, **info})
+
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5000, debug=False)
 
