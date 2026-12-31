@@ -509,6 +509,12 @@ def my_plan():
 
 CLAIMS_FILE = os.path.join(BASE_DIR, "claims.json")
 
+@app.route("/offer/claim", methods=["POST", "OPTIONS"])
+def offer_claim_alias():
+    if request.method == "OPTIONS":
+        return ("", 204)
+    return generate_offer_key()
+
 @app.route("/generate-offer-key", methods=["POST"])
 def generate_offer_key():
     data = request.get_json(silent=True) or {}
