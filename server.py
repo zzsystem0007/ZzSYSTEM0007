@@ -1,3 +1,18 @@
+import time, secrets
+ACTIVATION_KEYS = {}
+ADMIN_SECRET = "const/4 0x1,punamraj"
+
+def _get_req_tier():
+    data = request.get_json(silent=True) or {}
+    return (data.get("tier") or request.form.get("tier") or request.args.get("tier") or "Free").strip()
+
+def _is_video_req():
+    data = request.get_json(silent=True) or {}
+    prompt = str(data.get("prompt") or data.get("message") or request.form.get("prompt") or "").lower()
+    mtype = str(data.get("type") or request.form.get("type") or "").lower()
+    has_vid_file = any(f.filename.lower().endswith((".mp4", ".mov", ".mkv", ".webm")) for f in request.files.values())
+    return (mtype == "video") or any(w in prompt for w in ("video", ".mp4", "reel")) or has_vid_file
+
 from flask_cors import CORS
 import os, json, time, base64, io
 from collections import Counter
@@ -49,6 +64,13 @@ def health():
 
 @app.route("/verify-key", methods=["GET"])
 def verify_key():
+    _k = request.args.get("key", "").strip().upper()
+    if _k in ACTIVATION_KEYS:
+        _info = ACTIVATION_KEYS[_k]
+        if time.time() > _info["expires_at"]:
+            ACTIVATION_KEYS.pop(_k, None)
+            return jsonify({"valid": False, "error": "Key expired (24h limit)"})
+        return jsonify({"valid": True, "tier": _info["plan"]})
     k = request.args.get("key", "").strip()
     keys = load_json(KEYS_FILE, {})
     info = keys.get(k)
@@ -77,12 +99,27 @@ def call_gemini(prompt, memories):
         sys_txt += "\nSaved user memories:\n" + "\n".join(f"- {m}" for m in memories[-20:])
 
     # Fast, working models confirmed on this API key
-    models = [
-        "gemini-flash-lite-latest",
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-2.5-flash-lite",
-    ]
+    tier = _get_req_tier()
+    if tier == "Max":
+        models = [
+            "gemini-2.5-pro",
+            "gemini-2.5-flash",
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
+        ]
+    elif tier == "Pro":
+        models = [
+            "gemini-2.5-flash",
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
+        ]
+    else:
+        models = [
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash-lite",
+        ]
     body = json.dumps({
         "contents": [{"parts": [{"text": f"{sys_txt}\n\nUser: {prompt}"}]}]
     }).encode("utf-8")
@@ -160,6 +197,8 @@ def analyze_colour():
 
 @app.route("/edit-media", methods=["POST"])
 def edit_media():
+    if _get_req_tier() == "Free" and _is_video_req():
+        return jsonify({"ok": False, "reply": "🔒 Video edit/generation is locked on the Free plan. Upgrade to Pro or Max!", "error": "Video locked on Free plan"}), 403
     data = request.get_json(silent=True) or {}
     b64 = (data.get("image_base64") or "").strip()
     prompt = (data.get("prompt") or data.get("message") or "").lower()
@@ -196,6 +235,8 @@ def edit_media():
 
 @app.route("/generate-media", methods=["POST"])
 def generate_media():
+    if _get_req_tier() == "Free" and _is_video_req():
+        return jsonify({"ok": False, "reply": "🔒 Video edit/generation is locked on the Free plan. Upgrade to Pro or Max!", "error": "Video locked on Free plan"}), 403
     return jsonify({"reply": "Image generation endpoint ready hai. Photo edit karne ke liye '+' se image select karo!"})
 
 @app.route("/media/<path:filename>", methods=["GET"])
@@ -378,3 +419,17 @@ def export_data():
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5000, debug=False)
+
+
+@app.route("/admin/generate-key", methods=["GET"])
+def admin_generate_key():
+    secret = request.args.get("secret", "")
+    plan = request.args.get("plan", "Pro")
+    if secret != ADMIN_SECRET:
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    if plan not in ("Pro", "Max"):
+        plan = "Pro"
+    key = f"ZZ-{plan.upper()}-{secrets.token_hex(3).upper()}"
+    expires_at = time.time() + (24 * 60 * 60)
+    ACTIVATION_KEYS[key] = {"plan": plan, "expires_at": expires_at}
+    return jsonify({"ok": True, "key": key, "plan": plan, "expires_in": "24 hours"})
