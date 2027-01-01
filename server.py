@@ -550,10 +550,19 @@ def verify_key():
         or request.form.get("key")
         or request.args.get("key")
         or ""
-    ).strip()
+    ).strip().upper()
     if not key:
         return jsonify({"valid": False, "message": "Key enter karo"}), 400
-    return jsonify({"valid": True, "tier": "Pro", "message": "Activated: Pro"}), 200
-
+    keys = load_json(KEYS_FILE, {})
+    entry = keys.get(key)
+    if not isinstance(entry, dict):
+        return jsonify({"valid": False, "message": "Invalid key"}), 404
+    expires_at = entry.get("expires_at")
+    if expires_at is not None and time.time() > float(expires_at):
+        return jsonify({"valid": False, "tier": "Expired", "message": "Key expired"}), 403
+    raw_tier = str(entry.get("tier") or "pro").strip().lower()
+    tier_map = {"free": "Free", "pro": "Pro", "max": "Max"}
+    tier = tier_map.get(raw_tier, raw_tier.capitalize())
+    return jsonify({"valid": True, "tier": tier, "message": f"Activated: {tier}"}), 200
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5000, debug=False)
