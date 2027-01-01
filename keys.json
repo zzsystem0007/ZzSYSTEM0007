@@ -5,9 +5,9 @@
     "expires_at": 1798743030.7119284
   },
   "ZZ-MAX-24H": {
-    "tier": "Max",
-    "created_at": 1798824843.6173866,
-    "expires_at": 1798911243.6173866
+    "tier": "max",
+    "created_at": 1798826254.61346,
+    "expires_at": 1799431054.61346
   },
   "ZZ-PRO-6E72-AB4C": {
     "tier": "Pro",
