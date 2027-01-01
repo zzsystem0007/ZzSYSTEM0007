@@ -561,5 +561,25 @@ def app_update():
         "notes": "Activation key dialog fix aur UI update",
     })
 
+@app.route("/verify-key", methods=["GET", "POST"])
+def verify_key():
+    data = request.get_json(silent=True) or {}
+    key = (
+        data.get("key")
+        or request.form.get("key")
+        or request.args.get("key")
+        or ""
+    ).strip()
+
+    if not key:
+        return jsonify({"valid": False, "message": "Key enter karo"}), 400
+
+    return jsonify({
+        "valid": True,
+        "tier": "Pro",
+        "message": "Activated: Pro"
+    }), 200
+
+
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5000, debug=False)
