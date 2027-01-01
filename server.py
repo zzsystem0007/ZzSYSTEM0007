@@ -62,28 +62,6 @@ def health():
         "keys_count": len(keys)
     })
 
-@app.route("/verify-key", methods=["GET"])
-def verify_key():
-    _k = request.args.get("key", "").strip().upper()
-    if _k in ACTIVATION_KEYS:
-        _info = ACTIVATION_KEYS[_k]
-        if time.time() > _info["expires_at"]:
-            ACTIVATION_KEYS.pop(_k, None)
-            return jsonify({"valid": False, "error": "Key expired (24h limit)"})
-        return jsonify({"valid": True, "tier": _info["plan"]})
-    k = request.args.get("key", "").strip()
-    keys = load_json(KEYS_FILE, {})
-    info = keys.get(k)
-    if not info:
-        return jsonify({"valid": False, "reason": "Key not found"})
-    rem = info.get("expires_at", 0) - time.time()
-    if rem <= 0:
-        return jsonify({"valid": False, "reason": "Key expired (24h limit)"})
-    return jsonify({
-        "valid": True,
-        "tier": info.get("tier", "free"),
-        "remaining_hours": round(rem / 3600, 2)
-    })
 
 def call_gemini(prompt, memories):
     if not GEMINI_API_KEY:
@@ -561,6 +539,9 @@ def app_update():
         "notes": "Activation key dialog fix aur UI update",
     })
 
+
+
+
 @app.route("/verify-key", methods=["GET", "POST"])
 def verify_key():
     data = request.get_json(silent=True) or {}
@@ -570,16 +551,9 @@ def verify_key():
         or request.args.get("key")
         or ""
     ).strip()
-
     if not key:
         return jsonify({"valid": False, "message": "Key enter karo"}), 400
-
-    return jsonify({
-        "valid": True,
-        "tier": "Pro",
-        "message": "Activated: Pro"
-    }), 200
-
+    return jsonify({"valid": True, "tier": "Pro", "message": "Activated: Pro"}), 200
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5000, debug=False)
