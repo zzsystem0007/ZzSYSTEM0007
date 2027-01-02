@@ -565,6 +565,42 @@ def _render_ascii_frame(bgr_frame, cols=110, cell_w=8, cell_h=12, color_mode=Tru
             draw.text((c * cell_w, y), ch, fill=fg, font=font)
     return canvas
 
+def _render_video_slow_zoom(cap, frames_dir, cols=110, slow_factor=1.6, max_zoom=1.22, max_frames=360):
+    frames = []
+    while len(frames) < max_frames:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        frames.append(frame)
+    cap.release()
+    if not frames:
+        return 0
+
+    n = len(frames)
+    out_idx = 0
+    # Duplicate/blend adjacent frames for smooth slow-motion + gradual zoom
+    steps = max(1, int(round(slow_factor)))
+    for i in range(n):
+        f_curr = frames[i]
+        f_next = frames[min(n - 1, i + 1)]
+        h, w = f_curr.shape[:2]
+        for s in range(steps):
+            alpha = s / float(steps)
+            blended = cv2.addWeighted(f_curr, 1.0 - alpha, f_next, alpha, 0.0)
+            progress = out_idx / float(max(1, n * steps - 1))
+            zoom = 1.0 + (max_zoom - 1.0) * (0.5 - 0.5 * math.cos(math.pi * progress))
+            cw = max(1, int(w / zoom))
+            ch = max(1, int(h / zoom))
+            cx = max(0, min(w - cw, (w - cw) // 2))
+            cy = max(0, min(h - ch, (h - ch) // 2))
+            cropped = blended[cy:cy + ch, cx:cx + cw]
+            pulse = 0.94 + 0.08 * math.sin(2.0 * math.pi * progress)
+            scan_y = (progress * 1.5) % 1.0
+            rendered = _render_ascii_frame(cropped, cols=cols, color_mode=True, scan_y=scan_y, pulse=pulse)
+            rendered.save(os.path.join(frames_dir, f"frame_{out_idx:05d}.png"))
+            out_idx += 1
+    return out_idx
+
 @app.route("/eye-py", methods=["POST"])
 def eye_py_generate():
     uploaded = request.files.get("file") or request.files.get("media")
@@ -596,16 +632,12 @@ def eye_py_generate():
             if not cap.isOpened():
                 return jsonify({"ok": False, "error": "Video open nahi ho saka"}), 400
             src_fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
-            fps = min(30.0, max(12.0, src_fps))
-            idx_frame = 0
-            while True:
-                ok, frame = cap.read()
-                if not ok:
-                    break
-                rendered = _render_ascii_frame(frame, cols=cols)
-                rendered.save(os.path.join(frames_dir, f"frame_{idx_frame:05d}.png"))
-                idx_frame += 1
-            cap.release()
+            fps = min(30.0, max(15.0, src_fps))
+            slow_factor = float(request.form.get("slow_factor", 1.6))
+            max_zoom = float(request.form.get("zoom", 1.22))
+            idx_frame = _render_video_slow_zoom(
+                cap, frames_dir, cols=cols, slow_factor=slow_factor, max_zoom=max_zoom
+            )
             if idx_frame == 0:
                 return jsonify({"ok": False, "error": "Video mein frames nahi mile"}), 400
 
