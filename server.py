@@ -529,6 +529,7 @@ def verify_key():
     return jsonify({"valid": True, "tier": tier, "message": f"Activated: {tier}"}), 200
 
 # === EYE.PY SECTION ===
+import cv2
 import subprocess
 import uuid
 import numpy as np
