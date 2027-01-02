@@ -47,7 +47,6 @@ def save_json(path, data):
 if not os.path.exists(KEYS_FILE):
     now = time.time()
     save_json(KEYS_FILE, {
-        "ZZ-PRO-24H": {"tier": "pro", "created_at": now, "expires_at": now + 86400},
         "ZZ-MAX-24H": {"tier": "max", "created_at": now, "expires_at": now + 86400}
     })
 
@@ -478,33 +477,6 @@ def my_plan():
     user_id = str(request.args.get("user_id", "")).strip()
     info = USER_PLANS.get(user_id, {"plan": "Free"})
     return jsonify({"ok": True, "user_id": user_id, **info})
-
-CLAIMS_FILE = os.path.join(BASE_DIR, "claims.json")
-
-@app.route("/offer/claim", methods=["POST", "OPTIONS"])
-def offer_claim_alias():
-    if request.method == "OPTIONS":
-        return ("", 204)
-    return generate_offer_key()
-
-@app.route("/generate-offer-key", methods=["POST"])
-def generate_offer_key():
-    data = request.get_json(silent=True) or {}
-    email = str(data.get("email", "")).strip().lower()
-    if not email or "@" not in email:
-        return jsonify({"ok": False, "error": "Valid Gmail required"}), 400
-    claims = load_json(CLAIMS_FILE, {})
-    if email in claims:
-        return jsonify({"ok": False, "error": "Already claimed (1/1)", "key": claims[email].get("key", "")}), 409
-    now = time.time()
-    key = f"ZZ-PRO-{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}"
-    expires_at = now + 86400
-    keys = load_json(KEYS_FILE, {})
-    keys[key] = {"tier": "Pro", "email": email, "created_at": now, "expires_at": expires_at}
-    save_json(KEYS_FILE, keys)
-    claims[email] = {"key": key, "claimed_at": now, "expires_at": expires_at}
-    save_json(CLAIMS_FILE, claims)
-    return jsonify({"ok": True, "key": key, "tier": "Pro", "expires_at": expires_at, "expires_in": "24 hours"})
 
 @app.route("/admin/generate-key", methods=["GET"])
 def admin_generate_key():
