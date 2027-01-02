@@ -440,6 +440,10 @@ def create_order():
             })
         return jsonify({"ok": False, "error": res.get("error", {}).get("description", "Order failed")}), 400
     except Exception as e:
+        shutil.rmtree(frames_dir, ignore_errors=True)
+        if os.path.exists(in_path):
+            try: os.remove(in_path)
+            except OSError: pass
         return jsonify({"ok": False, "error": str(e)}), 500
 
 @app.route("/razorpay-webhook", methods=["POST"])
@@ -608,7 +612,7 @@ def eye_py_generate():
     os.makedirs(frames_dir, exist_ok=True)
     uploaded.save(in_path)
 
-    cols = max(60, min(120, int(request.form.get("cols", 96))))
+    cols = max(48, min(96, int(request.form.get("cols", 72))))
     slow_factor = max(1.0, min(3.0, float(request.form.get("slow_factor", 1.6))))
     max_zoom = max(1.05, min(1.5, float(request.form.get("zoom", 1.22))))
 
@@ -617,8 +621,8 @@ def eye_py_generate():
             img = cv2.imread(in_path)
             if img is None:
                 return jsonify({"ok": False, "error": "Photo read nahi ho saki"}), 400
-            fps = 24.0
-            total = int(fps * 4.0)
+            fps = 16.0
+            total = 48
             for i in range(total):
                 progress = i / max(1, total - 1)
                 cropped = _eye_zoom_crop(img, progress, max_zoom=max_zoom, pan_amp=0.07)
@@ -633,7 +637,7 @@ def eye_py_generate():
             src_fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
             fps = min(30.0, max(15.0, src_fps))
             raw_frames = []
-            while len(raw_frames) < 180:
+            while len(raw_frames) < 48:
                 ok, frame = cap.read()
                 if not ok:
                     break
@@ -642,7 +646,7 @@ def eye_py_generate():
             if not raw_frames:
                 return jsonify({"ok": False, "error": "Video mein frames nahi mile"}), 400
 
-            steps = max(1, int(round(slow_factor)))
+            steps = max(1, min(2, int(round(slow_factor))))
             out_idx = 0
             total_est = max(1, len(raw_frames) * steps)
             for i in range(len(raw_frames)):
@@ -671,6 +675,9 @@ def eye_py_generate():
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         shutil.rmtree(frames_dir, ignore_errors=True)
+        if os.path.exists(in_path):
+            try: os.remove(in_path)
+            except OSError: pass
         return jsonify({
             "ok": True,
             "module": "eye.py",
