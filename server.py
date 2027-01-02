@@ -529,78 +529,66 @@ def verify_key():
     return jsonify({"valid": True, "tier": tier, "message": f"Activated: {tier}"}), 200
 
 # === EYE.PY SECTION ===
-import cv2
+import math
 import subprocess
 import uuid
+import cv2
 import numpy as np
-from PIL import ImageDraw, ImageFont
-from flask import send_from_directory
+from PIL import Image, ImageDraw, ImageFont
+from flask import jsonify, request, send_from_directory
 
 ASCII_CHARS = " .:-=+*#%@"
 EYE_OUT_DIR = os.path.join(BASE_DIR, "media", "eye_py")
 os.makedirs(EYE_OUT_DIR, exist_ok=True)
 
-def _render_ascii_frame(bgr_frame, cols=110, cell_w=8, cell_h=12, color_mode=True):
+def _eye_zoom_crop(bgr_frame, progress, max_zoom=1.22, pan_amp=0.06):
     h, w = bgr_frame.shape[:2]
-    rows = max(1, int((h / max(1, w)) * cols * (cell_w / cell_h)))
-    small_bgr = cv2.resize(bgr_frame, (cols, rows), interpolation=cv2.INTER_AREA)
-    gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
+    ease = 0.5 - 0.5 * math.cos(math.pi * max(0.0, min(1.0, progress)))
+    zoom = 1.0 + (max_zoom - 1.0) * ease
+    cw = max(1, int(w / zoom))
+    ch = max(1, int(h / zoom))
+    cx = int((w - cw) * (0.5 + pan_amp * math.sin(2.0 * math.pi * progress)))
+    cy = int((h - ch) * (0.5 + pan_amp * math.cos(2.0 * math.pi * progress)))
+    cx = max(0, min(w - cw, cx))
+    cy = max(0, min(h - ch, cy))
+    return bgr_frame[cy:cy + ch, cx:cx + cw]
 
-    canvas = Image.new("RGB", (cols * cell_w, rows * cell_h), (0, 0, 0))
+def _render_ascii_frame(bgr_frame, cols=96, cell_w=8, cell_h=12, scan_y=None, pulse=1.0):
+    h, w = bgr_frame.shape[:2]
+    rows = max(12, int((h / max(1, w)) * cols * (cell_w / cell_h)))
+    small_bgr = cv2.resize(bgr_frame, (cols, rows), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) * pulse
+    gray = np.clip(gray, 0, 255).astype(np.uint8)
+
+    canvas = Image.new("RGB", (cols * cell_w, rows * cell_h), (4, 6, 12))
     draw = ImageDraw.Draw(canvas)
     font = ImageFont.load_default()
 
     idx = (gray.astype(np.float32) / 255.0 * (len(ASCII_CHARS) - 1)).astype(np.int32)
+    scan_row = int(scan_y * rows) if scan_y is not None else -999
+
     for r in range(rows):
         y = r * cell_h
+        near_scan = abs(r - scan_row) <= 1
         for c in range(cols):
             ch = ASCII_CHARS[idx[r, c]]
-            if ch == " ":
-                continue
-            if color_mode:
-                b, g, r_ch = small_bgr[r, c]
-                fg = (int(r_ch), int(g), int(b))
-            else:
-                v = int(gray[r, c])
-                fg = (v, v, v)
-            draw.text((c * cell_w, y), ch, fill=fg, font=font)
+            b, g, r_ch = small_bgr[r, c]
+            if near_scan:
+                glyph = "=" if ch == " " else ch
+                fg = (min(255, int(r_ch) + 90), min(255, int(g) + 120), 255)
+                draw.text((c * cell_w, y), glyph, fill=fg, font=font)
+            elif ch != " ":
+                fg = (max(35, int(r_ch)), max(35, int(g)), max(35, int(b)))
+                draw.text((c * cell_w, y), ch, fill=fg, font=font)
     return canvas
 
-def _render_video_slow_zoom(cap, frames_dir, cols=110, slow_factor=1.6, max_zoom=1.22, max_frames=360):
-    frames = []
-    while len(frames) < max_frames:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        frames.append(frame)
-    cap.release()
-    if not frames:
-        return 0
-
-    n = len(frames)
-    out_idx = 0
-    # Duplicate/blend adjacent frames for smooth slow-motion + gradual zoom
-    steps = max(1, int(round(slow_factor)))
-    for i in range(n):
-        f_curr = frames[i]
-        f_next = frames[min(n - 1, i + 1)]
-        h, w = f_curr.shape[:2]
-        for s in range(steps):
-            alpha = s / float(steps)
-            blended = cv2.addWeighted(f_curr, 1.0 - alpha, f_next, alpha, 0.0)
-            progress = out_idx / float(max(1, n * steps - 1))
-            zoom = 1.0 + (max_zoom - 1.0) * (0.5 - 0.5 * math.cos(math.pi * progress))
-            cw = max(1, int(w / zoom))
-            ch = max(1, int(h / zoom))
-            cx = max(0, min(w - cw, (w - cw) // 2))
-            cy = max(0, min(h - ch, (h - ch) // 2))
-            cropped = blended[cy:cy + ch, cx:cx + cw]
-            pulse = 0.94 + 0.08 * math.sin(2.0 * math.pi * progress)
-            scan_y = (progress * 1.5) % 1.0
-            rendered = _render_ascii_frame(cropped, cols=cols, color_mode=True, scan_y=scan_y, pulse=pulse)
-            rendered.save(os.path.join(frames_dir, f"frame_{out_idx:05d}.png"))
-            out_idx += 1
-    return out_idx
+def _detect_is_image(filename, mimetype):
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}:
+        return True
+    if ext in {".mp4", ".mov", ".mkv", ".webm", ".avi", ".3gp"}:
+        return False
+    return (mimetype or "").lower().startswith("image/")
 
 @app.route("/eye-py", methods=["POST"])
 def eye_py_generate():
@@ -609,24 +597,33 @@ def eye_py_generate():
         return jsonify({"ok": False, "error": "Video ya photo file bhejo"}), 400
 
     job_id = uuid.uuid4().hex[:10]
-    ext = os.path.splitext(uploaded.filename)[1].lower() or ".mp4"
+    ext = os.path.splitext(uploaded.filename)[1].lower()
+    is_image = _detect_is_image(uploaded.filename, uploaded.mimetype)
+    if not ext:
+        ext = ".png" if is_image else ".mp4"
+
     in_path = os.path.join(EYE_OUT_DIR, f"in_{job_id}{ext}")
     frames_dir = os.path.join(EYE_OUT_DIR, f"frames_{job_id}")
     os.makedirs(frames_dir, exist_ok=True)
     uploaded.save(in_path)
 
-    is_image = ext in {".jpg", ".jpeg", ".png", ".webp"}
-    cols = int(request.form.get("cols", 110))
-    fps = float(request.form.get("fps", 24))
+    cols = max(60, min(120, int(request.form.get("cols", 96))))
+    slow_factor = max(1.0, min(3.0, float(request.form.get("slow_factor", 1.6))))
+    max_zoom = max(1.05, min(1.5, float(request.form.get("zoom", 1.22))))
 
     try:
         if is_image:
             img = cv2.imread(in_path)
             if img is None:
                 return jsonify({"ok": False, "error": "Photo read nahi ho saki"}), 400
-            rendered = _render_ascii_frame(img, cols=cols)
-            total_frames = max(1, int(fps * 4))
-            for i in range(total_frames):
+            fps = 24.0
+            total = int(fps * 4.0)
+            for i in range(total):
+                progress = i / max(1, total - 1)
+                cropped = _eye_zoom_crop(img, progress, max_zoom=max_zoom, pan_amp=0.07)
+                pulse = 0.92 + 0.14 * math.sin(2.0 * math.pi * progress)
+                scan_y = (progress * 1.4) % 1.0
+                rendered = _render_ascii_frame(cropped, cols=cols, scan_y=scan_y, pulse=pulse)
                 rendered.save(os.path.join(frames_dir, f"frame_{i:05d}.png"))
         else:
             cap = cv2.VideoCapture(in_path)
@@ -634,13 +631,32 @@ def eye_py_generate():
                 return jsonify({"ok": False, "error": "Video open nahi ho saka"}), 400
             src_fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
             fps = min(30.0, max(15.0, src_fps))
-            slow_factor = float(request.form.get("slow_factor", 1.6))
-            max_zoom = float(request.form.get("zoom", 1.22))
-            idx_frame = _render_video_slow_zoom(
-                cap, frames_dir, cols=cols, slow_factor=slow_factor, max_zoom=max_zoom
-            )
-            if idx_frame == 0:
+            raw_frames = []
+            while len(raw_frames) < 180:
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                raw_frames.append(frame)
+            cap.release()
+            if not raw_frames:
                 return jsonify({"ok": False, "error": "Video mein frames nahi mile"}), 400
+
+            steps = max(1, int(round(slow_factor)))
+            out_idx = 0
+            total_est = max(1, len(raw_frames) * steps)
+            for i in range(len(raw_frames)):
+                f_curr = raw_frames[i]
+                f_next = raw_frames[min(len(raw_frames) - 1, i + 1)]
+                for s in range(steps):
+                    alpha = s / float(steps)
+                    blended = cv2.addWeighted(f_curr, 1.0 - alpha, f_next, alpha, 0.0)
+                    progress = out_idx / float(max(1, total_est - 1))
+                    cropped = _eye_zoom_crop(blended, progress, max_zoom=max_zoom, pan_amp=0.05)
+                    pulse = 0.94 + 0.08 * math.sin(2.0 * math.pi * progress)
+                    scan_y = (progress * 1.6) % 1.0
+                    rendered = _render_ascii_frame(cropped, cols=cols, scan_y=scan_y, pulse=pulse)
+                    rendered.save(os.path.join(frames_dir, f"frame_{out_idx:05d}.png"))
+                    out_idx += 1
 
         out_name = f"eye_py_{job_id}.mp4"
         out_path = os.path.join(EYE_OUT_DIR, out_name)
@@ -656,6 +672,7 @@ def eye_py_generate():
         return jsonify({
             "ok": True,
             "module": "eye.py",
+            "mode": "photo_animated" if is_image else "video_ascii_slowmo",
             "filename": out_name,
             "download_url": f"/eye-py/download/{out_name}",
         })
