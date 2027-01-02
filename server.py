@@ -530,6 +530,7 @@ def verify_key():
 
 # === EYE.PY SECTION ===
 import math
+import shutil
 import subprocess
 import uuid
 import cv2
@@ -669,6 +670,7 @@ def eye_py_generate():
         ]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+        shutil.rmtree(frames_dir, ignore_errors=True)
         return jsonify({
             "ok": True,
             "module": "eye.py",
