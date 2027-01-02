@@ -444,6 +444,10 @@ def create_order():
         if os.path.exists(in_path):
             try: os.remove(in_path)
             except OSError: pass
+        shutil.rmtree(frames_dir, ignore_errors=True)
+        if os.path.exists(in_path):
+            try: os.remove(in_path)
+            except OSError: pass
         return jsonify({"ok": False, "error": str(e)}), 500
 
 @app.route("/razorpay-webhook", methods=["POST"])
