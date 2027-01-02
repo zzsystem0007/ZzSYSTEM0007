@@ -62,7 +62,6 @@ def health():
         "keys_count": len(keys)
     })
 
-
 def call_gemini(prompt, memories):
     if not GEMINI_API_KEY:
         return None
@@ -221,7 +220,6 @@ def generate_media():
 def serve_media(filename):
     return send_from_directory(MEDIA_DIR, filename)
 
-
 @app.route("/yt-first", methods=["GET"])
 def yt_first():
     import urllib.request, urllib.parse, re, json
@@ -291,7 +289,6 @@ def yt_first():
         print("YT_FIRST ERR:", e)
     return jsonify({"video_id": ""})
 
-
 HIST_FILE = os.path.join(BASE_DIR, "history.json")
 
 def load_history():
@@ -350,7 +347,6 @@ def history_api():
         save_history([])
         return jsonify({"ok": True, "history": []})
 
-
 SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
 
 def load_settings():
@@ -394,7 +390,6 @@ def export_data():
         "memories": load_memories(),
         "history": load_history() if "load_history" in globals() else []
     })
-
 
 # === Razorpay Payment Integration ===
 import hmac, hashlib, time, requests
@@ -484,7 +479,6 @@ def my_plan():
     info = USER_PLANS.get(user_id, {"plan": "Free"})
     return jsonify({"ok": True, "user_id": user_id, **info})
 
-
 CLAIMS_FILE = os.path.join(BASE_DIR, "claims.json")
 
 @app.route("/offer/claim", methods=["POST", "OPTIONS"])
@@ -538,9 +532,6 @@ def app_update():
         "apk_url": "https://github.com/zzsystem0007/ZzSYSTEM0007/releases/latest/download/ZzSYSTEM_updated.apk",
         "notes": "Activation key dialog fix aur UI update",
     })
-
-
-
 
 @app.route("/verify-key", methods=["GET", "POST"])
 def verify_key():
