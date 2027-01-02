@@ -5,3 +5,4 @@ server.log
 *.bak_dup
 100_pro_keys.txt
 claims.json
+*.bak*
