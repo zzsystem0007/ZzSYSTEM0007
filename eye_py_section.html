@@ -1,0 +1,45 @@
+<section id="eye-py-section" class="card">
+  <h2>eye.py</h2>
+  <p>Video ya photo daalo — automatic ASCII video ban jayega.</p>
+
+  <input id="eyeFileInput" type="file" accept="video/*,image/*" />
+  <div id="eyeStatus"></div>
+  <video id="eyePreview" controls playsinline style="display:none;width:100%;margin-top:10px;"></video>
+  <a id="eyeDownloadBtn" download style="display:none;margin-top:10px;">Download MP4</a>
+</section>
+
+<script>
+const API_BASE = "https://zzsystem0007.onrender.com";
+const eyeInput = document.getElementById("eyeFileInput");
+const eyeStatus = document.getElementById("eyeStatus");
+const eyePreview = document.getElementById("eyePreview");
+const eyeDownload = document.getElementById("eyeDownloadBtn");
+
+eyeInput.addEventListener("change", async () => {
+  const file = eyeInput.files?.[0];
+  if (!file) return;
+
+  eyeStatus.textContent = "eye.py rendering video...";
+  eyeDownload.style.display = "none";
+
+  const fd = new FormData();
+  fd.append("file", file);
+
+  const res = await fetch(`${API_BASE}/eye-py`, { method: "POST", body: fd });
+  const data = await res.json();
+
+  if (!res.ok || !data.ok) {
+    eyeStatus.textContent = "Error: " + (data.error || "Failed");
+    return;
+  }
+
+  const url = `${API_BASE}${data.download_url}`;
+  eyePreview.src = url;
+  eyePreview.style.display = "block";
+  eyeDownload.href = url;
+  eyeDownload.download = data.filename;
+  eyeDownload.textContent = "Download Video";
+  eyeDownload.style.display = "inline-block";
+  eyeStatus.textContent = "Ready!";
+});
+</script>

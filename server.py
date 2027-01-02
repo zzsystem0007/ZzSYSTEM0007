@@ -527,5 +527,113 @@ def verify_key():
     tier_map = {"free": "Free", "pro": "Pro", "max": "Max"}
     tier = tier_map.get(raw_tier, raw_tier.capitalize())
     return jsonify({"valid": True, "tier": tier, "message": f"Activated: {tier}"}), 200
+
+# === EYE.PY SECTION ===
+import subprocess
+import uuid
+import numpy as np
+from PIL import ImageDraw, ImageFont
+from flask import send_from_directory
+
+ASCII_CHARS = " .:-=+*#%@"
+EYE_OUT_DIR = os.path.join(BASE_DIR, "media", "eye_py")
+os.makedirs(EYE_OUT_DIR, exist_ok=True)
+
+def _render_ascii_frame(bgr_frame, cols=110, cell_w=8, cell_h=12, color_mode=True):
+    h, w = bgr_frame.shape[:2]
+    rows = max(1, int((h / max(1, w)) * cols * (cell_w / cell_h)))
+    small_bgr = cv2.resize(bgr_frame, (cols, rows), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
+
+    canvas = Image.new("RGB", (cols * cell_w, rows * cell_h), (0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    font = ImageFont.load_default()
+
+    idx = (gray.astype(np.float32) / 255.0 * (len(ASCII_CHARS) - 1)).astype(np.int32)
+    for r in range(rows):
+        y = r * cell_h
+        for c in range(cols):
+            ch = ASCII_CHARS[idx[r, c]]
+            if ch == " ":
+                continue
+            if color_mode:
+                b, g, r_ch = small_bgr[r, c]
+                fg = (int(r_ch), int(g), int(b))
+            else:
+                v = int(gray[r, c])
+                fg = (v, v, v)
+            draw.text((c * cell_w, y), ch, fill=fg, font=font)
+    return canvas
+
+@app.route("/eye-py", methods=["POST"])
+def eye_py_generate():
+    uploaded = request.files.get("file") or request.files.get("media")
+    if not uploaded or not uploaded.filename:
+        return jsonify({"ok": False, "error": "Video ya photo file bhejo"}), 400
+
+    job_id = uuid.uuid4().hex[:10]
+    ext = os.path.splitext(uploaded.filename)[1].lower() or ".mp4"
+    in_path = os.path.join(EYE_OUT_DIR, f"in_{job_id}{ext}")
+    frames_dir = os.path.join(EYE_OUT_DIR, f"frames_{job_id}")
+    os.makedirs(frames_dir, exist_ok=True)
+    uploaded.save(in_path)
+
+    is_image = ext in {".jpg", ".jpeg", ".png", ".webp"}
+    cols = int(request.form.get("cols", 110))
+    fps = float(request.form.get("fps", 24))
+
+    try:
+        if is_image:
+            img = cv2.imread(in_path)
+            if img is None:
+                return jsonify({"ok": False, "error": "Photo read nahi ho saki"}), 400
+            rendered = _render_ascii_frame(img, cols=cols)
+            total_frames = max(1, int(fps * 4))
+            for i in range(total_frames):
+                rendered.save(os.path.join(frames_dir, f"frame_{i:05d}.png"))
+        else:
+            cap = cv2.VideoCapture(in_path)
+            if not cap.isOpened():
+                return jsonify({"ok": False, "error": "Video open nahi ho saka"}), 400
+            src_fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+            fps = min(30.0, max(12.0, src_fps))
+            idx_frame = 0
+            while True:
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                rendered = _render_ascii_frame(frame, cols=cols)
+                rendered.save(os.path.join(frames_dir, f"frame_{idx_frame:05d}.png"))
+                idx_frame += 1
+            cap.release()
+            if idx_frame == 0:
+                return jsonify({"ok": False, "error": "Video mein frames nahi mile"}), 400
+
+        out_name = f"eye_py_{job_id}.mp4"
+        out_path = os.path.join(EYE_OUT_DIR, out_name)
+        cmd = [
+            "ffmpeg", "-y",
+            "-framerate", str(fps),
+            "-i", os.path.join(frames_dir, "frame_%05d.png"),
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20",
+            out_path,
+        ]
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        return jsonify({
+            "ok": True,
+            "module": "eye.py",
+            "filename": out_name,
+            "download_url": f"/eye-py/download/{out_name}",
+        })
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+@app.route("/eye-py/download/<filename>", methods=["GET"])
+def eye_py_download(filename):
+    safe_name = os.path.basename(filename)
+    return send_from_directory(EYE_OUT_DIR, safe_name, as_attachment=True)
+
+
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5000, debug=False)
